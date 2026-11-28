@@ -2,6 +2,7 @@
 import { CONFIG } from './config.js';
 import { store } from './store.js';
 import { sync, account } from './sync.js';
+import { team } from './team.js';
 import { remote } from './remote.js';
 import { prompter, MODES } from './prompter.js';
 import { importFile } from './importer.js';
@@ -73,16 +74,19 @@ function renderLibrary() {
   if (ui.folder.startsWith('f:') && !folders.includes(ui.folder.slice(2))) ui.folder = 'all';
   if (ui.folder === 'trash' && !trash.length) ui.folder = 'all';
   if (ui.folder === 'pinned' && !pinned.length) ui.folder = 'all';
+  const toReview = live.filter((s) => team.status(s) === 'pending');
+  if (ui.folder === 'review' && !toReview.length) ui.folder = 'all';
 
   const chip = (key, label, count) => `<button type="button" class="chip${ui.folder === key ? ' on' : ''}" data-folder="${esc(key)}" role="tab" aria-selected="${ui.folder === key}">${esc(label)}${count != null ? ` <span style="opacity:.6">${count}</span>` : ''}</button>`;
   $('#folders').innerHTML = [
     chip('all', 'All', live.length),
+    toReview.length ? chip('review', 'To review', toReview.length) : '',
     pinned.length ? chip('pinned', 'Pinned', pinned.length) : '',
     ...folders.map((f) => chip(`f:${f}`, f, live.filter((s) => s.folder === f).length)),
     trash.length ? chip('trash', 'Trash', trash.length) : '',
   ].join('');
 
-  let rows = ui.folder === 'trash' ? trash : ui.folder === 'pinned' ? pinned : ui.folder.startsWith('f:') ? live.filter((s) => s.folder === ui.folder.slice(2)) : live;
+  let rows = ui.folder === 'trash' ? trash : ui.folder === 'review' ? toReview : ui.folder === 'pinned' ? pinned : ui.folder.startsWith('f:') ? live.filter((s) => s.folder === ui.folder.slice(2)) : live;
   const q = ui.query.trim().toLowerCase();
   if (q) rows = rows.filter((s) => (s.title + '\n' + s.body).toLowerCase().includes(q));
   rows = rows.slice().sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (a.updated_at < b.updated_at ? 1 : -1));
@@ -101,10 +105,11 @@ function renderLibrary() {
       <button type="button" class="item-main" data-a="open">
         <h3>${s.pinned ? icons.pin : ''}<span>${esc(displayTitle(s))}</span></h3>
         <p>${esc(snippet(s)) || 'Empty script'}</p>
-        <div class="meta">${esc(meta)}</div>
+        <div class="meta">${reviewBadge(s)}${esc(meta)}</div>
       </button>
       ${s.deleted ? '' : `<button type="button" class="icon-btn item-play" data-a="play" aria-label="Prompt ${esc(displayTitle(s))}">${icons.play}</button>`}
       <button type="button" class="icon-btn" data-a="more" aria-label="More actions">${icons.more}</button>
+      ${team.status(s) === 'pending' && !s.deleted ? `<div class="item-review">${reviewButtons(s)}</div>` : ''}
     </article>`;
   }).join('');
 }
@@ -127,6 +132,13 @@ async function itemMenu(id) {
     return;
   }
   const c = await menuSheet({ title: displayTitle(s), items: [
+    ...(team.meta(s) ? [
+      ...(team.status(s) !== 'approved' ? [{ label: 'Approve', icon: 'check', value: 'approve' }] : []),
+      ...(team.status(s) !== 'rejected' ? [{ label: 'Not approve', icon: 'close', value: 'reject' }] : []),
+      ...(team.status(s) !== 'pending' ? [{ label: 'Clear my decision', icon: 'undo', value: 'clear' }] : []),
+      { label: 'Production notes', icon: 'list', value: 'reference' },
+      { sep: true },
+    ] : []),
     { label: 'Prompt', icon: 'play', value: 'play' },
     { label: 'Edit', icon: 'doc', value: 'edit' },
     { label: s.pinned ? 'Unpin' : 'Pin to top', icon: 'pin', value: 'pin' },
@@ -136,7 +148,9 @@ async function itemMenu(id) {
     { sep: true },
     { label: 'Delete', icon: 'trash', value: 'delete', danger: true },
   ] });
-  if (c === 'play') openPrompter(id);
+  if (c === 'approve' || c === 'reject' || c === 'clear') await decideScript(id, c);
+  else if (c === 'reference') showReference(s);
+  else if (c === 'play') openPrompter(id);
   else if (c === 'edit') openEditor(id);
   else if (c === 'pin') { s.pinned = !s.pinned; await store.save(s); }
   else if (c === 'folder') await moveToFolder(s);
@@ -284,6 +298,7 @@ function openEditor(id, { fresh = false } = {}) {
   setPreview(false);
   setView('editor');
   updateStats();
+  renderReviewBar();
   ed.body.scrollTop = 0;
   if (fresh && !s.body) setTimeout(() => ed.title.focus(), 80);
 }
@@ -446,6 +461,122 @@ function markupHelp() {
     <kbd>HOST: Hello</kbd><span>A line starting with a NAME: gets its own speaker colour.</span>
     <kbd>---</kbd><span>Divider line.</span>
   </div><p class="muted small">The toolbar buttons add these for you.</p>`;
+}
+
+
+// ---------- team scripts: review, approve, not approve ----------
+
+const REVIEW_LABEL = { pending: 'Needs your review', approved: 'Approved', rejected: 'Not approved' };
+
+function reviewBadge(s) {
+  const st = team.status(s);
+  if (!st) return '';
+  const t = team.meta(s);
+  return `<span class="badge ${st}">${REVIEW_LABEL[st]}</span>${t.queued ? '<span class="badge wait">Sends when online</span>' : ''}${t.updateAvailable ? '<span class="badge wait">Team has a newer version</span>' : ''}`;
+}
+
+function reviewButtons(s) {
+  const st = team.status(s);
+  if (!st || s.deleted) return '';
+  return st === 'pending'
+    ? `<button type="button" class="btn approve grow" data-a="approve">${icons.check}<span>Approve</span></button><button type="button" class="btn reject grow" data-a="reject">${icons.close}<span>Not approve</span></button>`
+    : `<button type="button" class="btn ghost grow" data-a="clear-decision">Change my decision</button>`;
+}
+
+function askNote() {
+  return new Promise((resolve) => {
+    const s = sheet({
+      title: 'Not approving this script',
+      html: `<p class="muted">Tell the team what to change. They see this note with your decision. You can leave it empty.</p>
+        <textarea class="field area" rows="4" maxlength="1000" placeholder="For example: open with the car line, and cut the second example." aria-label="Note to the team"></textarea>
+        <div class="row gap"><button type="button" class="btn ghost grow" data-a="cancel">Cancel</button><button type="button" class="btn reject grow" data-a="send">Not approve</button></div>`,
+      onClose: (r) => resolve(r === undefined ? null : r),
+    });
+    const ta = $('textarea', s.el);
+    setTimeout(() => ta.focus(), 60);
+    $('[data-a=cancel]', s.el).onclick = () => s.close(null);
+    $('[data-a=send]', s.el).onclick = () => s.close({ note: ta.value.trim() });
+  });
+}
+
+async function decideScript(id, decision) {
+  const s = store.get(id);
+  if (!s || !team.meta(s)) return;
+  let note = '';
+  if (decision === 'reject') {
+    const answer = await askNote();
+    if (!answer) return;
+    note = answer.note;
+  }
+  if (ui.view === 'editor' && ui.editingId === id) { saveSoon.cancel(); await saveNow(); }
+  try {
+    const how = await team.decide(id, decision, note);
+    const said = decision === 'approve' ? 'Approved.' : decision === 'reject' ? 'Marked as not approved.' : 'Decision cleared. It needs your review again.';
+    toast(how === 'queued' ? `${said} You are offline, so ${team.name} gets it when you are back online.` : `${said} ${team.name} has it.`, { ms: 4200 });
+  } catch (e) {
+    toast(e.message || 'Could not record the decision.', { ms: 6000 });
+  }
+  refreshTeamViews();
+}
+
+function showReference(s) {
+  const t = team.meta(s);
+  if (!t) return;
+  const facts = [t.agent && `Written by ${t.agent}`, t.org, t.format && t.format.replace(/_/g, ' '), t.channel, t.stage && `Stage in ${t.source}: ${t.stage}`].filter(Boolean);
+  sheet({ title: 'Production notes', wide: true, html: `
+    <p class="muted">${esc(facts.join(' · '))}</p>
+    ${t.note && t.status === 'rejected' ? `<p><strong>Your note to the team:</strong> ${esc(t.note)}</p>` : ''}
+    ${t.reference ? `<pre class="reference">${esc(t.reference)}</pre>` : '<p class="muted">The team did not attach notes to this script.</p>'}` });
+}
+
+function renderReviewBar() {
+  const bar = $('#ed-review');
+  const s = store.get(ui.editingId);
+  const t = team.meta(s);
+  if (!t || ui.view !== 'editor') { bar.hidden = true; bar.innerHTML = ''; return; }
+  bar.hidden = false;
+  bar.innerHTML = `
+    <div class="review-head"><span class="muted small">${esc(t.source)}${t.agent ? ` · ${esc(t.agent)}` : ''}</span>${reviewBadge(s)}
+      <button type="button" class="chip" data-a="reference">Notes</button></div>
+    ${t.updateAvailable ? '<button type="button" class="btn block" data-a="take-team">Load the team\'s newer version (replaces your edits)</button>' : ''}
+    <div class="row gap">${reviewButtons(s)}</div>`;
+}
+
+function refreshTeamViews() {
+  if (ui.view === 'library') renderLibrary();
+  if (ui.view === 'editor') renderReviewBar();
+  if (ui.view === 'settings' && !document.querySelector('.sheet-backdrop')) renderSettings();
+}
+
+function teamCard() {
+  if (CONFIG.preview) return '';
+  if (!team.connected) return `
+    <div class="card"><h2>Team scripts</h2>
+      <p>Connect to the system your team writes in, such as Drake EOS. Their scripts load here ready for the teleprompter, and you approve each one or send it back with a note.</p>
+      <button type="button" class="btn primary block" data-a="team-connect">Connect with a code</button>
+    </div>`;
+  const c = team.conn;
+  const pending = team.pending().length;
+  return `
+    <div class="card" id="team-card"><h2>Connected to ${esc(team.name)}</h2>
+      <p>${team.scripts().length} script${team.scripts().length === 1 ? '' : 's'} loaded${pending ? `, <strong>${pending} need${pending === 1 ? 's' : ''} your review</strong>` : ', none waiting for review'}.${c.lastLoad ? ` Last checked ${esc(timeAgo(c.lastLoad))}.` : ''}</p>
+      <div class="row gap"><button type="button" class="btn primary grow" data-a="team-load">Load scripts now</button><button type="button" class="btn ghost grow" data-a="team-disconnect">Disconnect</button></div>
+    </div>`;
+}
+
+async function teamAction(a) {
+  if (a === 'team-connect') {
+    const code = await promptSheet({ title: 'Connect your team', placeholder: 'tpc1.…', ok: 'Connect', hint: 'Paste the connection code for your team system.' });
+    if (!code) return;
+    const r = await team.connect(code);
+    toast(`Connected to ${team.name}. ${r.total} script${r.total === 1 ? '' : 's'} loaded, ${r.pending} to review.`, { ms: 5000 });
+    ui.folder = r.pending ? 'review' : 'all';
+  } else if (a === 'team-load') {
+    const r = await team.load();
+    toast(r.added || r.updated ? `${r.added} new, ${r.updated} updated. ${r.pending} to review.` : `Nothing new from ${team.name}. ${r.pending} to review.`, { ms: 4200 });
+  } else if (a === 'team-disconnect') {
+    if (await confirmSheet({ title: `Disconnect from ${team.name}?`, body: 'Scripts already loaded stay in your library. You will need the connection code again to reconnect.', ok: 'Disconnect', danger: true })) await team.disconnect();
+  }
 }
 
 // ---------- prompter glue ----------
@@ -753,6 +884,7 @@ function renderSettings() {
     </div>`;
   $('#st-body').innerHTML = `
     ${CONFIG.preview ? previewCard : syncCard + installCard}
+    ${teamCard()}
     <div class="card"><h2>This device</h2>
       <div class="row gap"><div class="grow"><strong>${esc(deviceName())}</strong><p>The name other devices see in Remote.</p></div><button type="button" class="btn" data-a="device-name">Rename</button></div>
       <label class="ctl"><span class="ctl-label">Reading pace for time estimates<output id="st-wpm-out">${store.prefs.estimateWpm} wpm</output></span>
@@ -781,6 +913,7 @@ ${CONFIG.preview ? '' : `    <div class="card"><h2>Backup</h2>
 
 async function settingsAction(a) {
   try {
+    if (a.startsWith('team-')) { await teamAction(a); renderSettings(); if (a === 'team-connect' && team.connected) setView('library'); return; }
     if (a === 'sign-in') { signInFlow(); return; }
     if (a === 'sign-out') {
       if (await confirmSheet({ title: 'Sign out?', body: 'Your scripts stay on this device. Sync and the remote stop until you sign in again.', ok: 'Sign out' })) await account.signOut();
@@ -900,6 +1033,8 @@ async function boot() {
     if (btn.dataset.a === 'open') { if (s && s.deleted) itemMenu(id); else openEditor(id); }
     else if (btn.dataset.a === 'play') openPrompter(id);
     else if (btn.dataset.a === 'more') itemMenu(id);
+    else if (btn.dataset.a === 'approve' || btn.dataset.a === 'reject') decideScript(id, btn.dataset.a);
+    else if (btn.dataset.a === 'clear-decision') decideScript(id, 'clear');
   });
   $('#new-btn').addEventListener('click', newScriptMenu);
   $('#sync-chip').addEventListener('click', () => setView('settings'));
@@ -940,7 +1075,7 @@ async function boot() {
     if (ui.view === 'library') renderLibrary();
     if (ui.view === 'remote') renderRemote(true);
     const ids = (info && info.ids) || (info && info.id ? [info.id] : []);
-    if (info && info.source === 'remote') {
+    if (info && (info.source === 'remote' || info.source === 'team')) {
       if (prompter.active && ids.includes(prompter.script.id)) prompter.refreshScript();
       if (ui.view === 'editor' && ids.includes(ui.editingId) && !ui.pendingSave) {
         const s = store.get(ui.editingId);
@@ -954,6 +1089,23 @@ async function boot() {
 
   if (CONFIG.preview) { $('#sync-chip').hidden = true; $('#tabs [data-view=remote]').hidden = true; }
   await sync.init();
+  // team scripts
+  $('#ed-review').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-a]');
+    if (!b) return;
+    const id = ui.editingId;
+    if (b.dataset.a === 'approve' || b.dataset.a === 'reject') decideScript(id, b.dataset.a);
+    else if (b.dataset.a === 'clear-decision') decideScript(id, 'clear');
+    else if (b.dataset.a === 'reference') showReference(store.get(id));
+    else if (b.dataset.a === 'take-team') {
+      try { await team.takeTeamVersion(id); const s = store.get(id); ed.body.value = s.body; updateStats(); toast('Loaded the team\'s newer version. Your edited copy is in Version history.', { ms: 5000 }); } catch (e) { toast(e.message, { ms: 5000 }); }
+      renderReviewBar();
+    }
+  });
+  store.on('team', () => refreshTeamViews());
+  window.addEventListener('online', () => { if (team.connected) team.load().catch(() => {}); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) team.auto(); });
+  team.auto();
   const billingReturn = () => {
     const back = location.hash === '#billing-done' || new URLSearchParams(location.search).get('billing') === 'done';
     if (!back) return;
@@ -977,7 +1129,7 @@ async function boot() {
     } catch (e) { /* offline support unavailable */ }
   }
 
-  window.__tp = { store, sync, account, remote, prompter, ui };
+  window.__tp = { store, sync, account, team, remote, prompter, ui };
   document.documentElement.dataset.ready = '1';
 }
 

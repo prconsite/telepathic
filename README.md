@@ -11,6 +11,7 @@ A teleprompter that installs on iPhone and iPad from the browser. No subscriptio
 - **Recording**: camera or audio-only takes while you read, 720p to 4K, 30 or 60 fps, saved through the share sheet. Each take comes with an `.srt` captions file timed from the scroll. The script is never burned into the video.
 - **Control**: touch, any Bluetooth keyboard, clicker or pedal, a game controller, or another device in the same library as a remote (which can also open a different script).
 - **Scripts**: autosave on every keystroke, version history, Trash with 30-day restore, folders, pinning, search, import from Word, PowerPoint (speaker notes), PDF, text and RTF, full backup and restore.
+- **Team scripts**: connect to the system a team writes in with a connection code. Their scripts load ready for the prompter (camera directions become notes, captions and sources stay out of the scroll), and each one gets Approve / Not approve, with the decision and an optional note sent back.
 - **Accounts**: sign in with an emailed 6-digit code, no password. One account, one private library, on every device. Pairing-code sync without an account is still available.
 - **Billing**: Stripe subscription ("Telepathic Plus") tied to the signed-in account. The teleprompter is free on one device; Plus covers sync, the remote and cloud history. Ships switched off.
 
@@ -30,6 +31,7 @@ Plain HTML, CSS and JavaScript modules. No build step: the repository root is th
 | `js/recorder.js` | Camera and recording |
 | `js/store.js` | Local storage (IndexedDB) |
 | `js/sync.js`, `js/remote.js` | Accounts, Supabase sync and realtime remote |
+| `js/team.js` | Team scripts: load from a team system, approve / not approve |
 | `supabase/functions/billing/` | Stripe checkout, portal, webhook, account deletion |
 | `js/importer.js`, `js/markup.js` | File import and script formatting |
 | `sw.js`, `manifest.webmanifest` | Offline support and install |
@@ -50,6 +52,15 @@ five `tp_*` functions, and each one requires the library's secret key (or a sing
 - `supabase/functions/billing/` is the only code that talks to Stripe. It creates Checkout and Customer Portal sessions for the signed-in user, handles the Stripe webhook, and deletes accounts (cancelling subscriptions first). Access is granted only from webhook events, never from the success page.
 - Free access for a person: `insert into tp_grants (email, note) values ('name@example.com', 'why');`
 - To go live: custom SMTP and a code in the sign-in email (Supabase Auth settings), a Stripe product with a recurring price, a restricted Stripe key, a webhook endpoint pointing at the function, and the function's secrets (listed at the top of `index.ts`). Read Stripe's guide on collecting tax for subscriptions before charging.
+
+## Team scripts endpoint
+
+A team system exposes one HTTPS endpoint. Telepathic sends `POST` with header `x-telepathic-key` and a JSON body:
+
+- `{ "action": "list" }` returns `{ name, scripts: [{ id, title, script, script_md5, format, stage, channel, agent, organization, review: { status, note, decided_at } }] }`
+- `{ "action": "decide", "id", "decision": "approve" | "reject" | "clear", "note", "md5" }` records the decision; it answers 409 `changed` if the script text is no longer the one the person saw.
+
+A connection code is `tpc1.` followed by base64url of `{"u": "<endpoint url>", "k": "<key>"}`. It is stored only on the device.
 
 ## Releasing a change
 

@@ -4,7 +4,7 @@ const override = (typeof window !== 'undefined' && window.__TP_CONFIG__) || {};
 export const CONFIG = {
   supabaseUrl: 'https://mogdimbxcxkoeotfssgk.supabase.co',
   supabaseKey: 'sb_publishable_xN2Nj1JdRWSfwvkySL3eRA_eEHorTEv',
-  version: '1.2.0',
+  version: '1.3.0',
   pairing: true,  // also offer pairing-code sync for people who do not want an account
   preview: false, // true only for the sandboxed preview build, where the network, camera and microphone are blocked
   ...override,

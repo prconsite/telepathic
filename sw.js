@@ -1,5 +1,5 @@
 // Offline support. Bump VERSION on every release so installed copies pick up the new files.
-const VERSION = 'telepathic-1.2.0';
+const VERSION = 'telepathic-1.3.0';
 const CORE = [
   './',
   'index.html',
@@ -9,6 +9,7 @@ const CORE = [
   'js/config.js',
   'js/store.js',
   'js/sync.js',
+  'js/team.js',
   'js/remote.js',
   'js/prompter.js',
   'js/voice.js',
