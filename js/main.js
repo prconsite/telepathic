@@ -68,7 +68,7 @@ function renderSyncChip() {
 // ---------- companies: which business a script is for ----------
 // A team script carries the company from the team system. Any script can be given one by hand, which wins.
 icons.company = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16M15 10h3a2 2 0 0 1 2 2v9M2.5 21h19M8 7.5h3M8 11.5h3M8 15.5h3"/></svg>`;
-const CO_COLORS = ['#b79bff', '#9fb4c8', '#d9b88f', '#5ab0ff', '#ff9c7a', '#3fd0d4', '#b5d94a', '#8c9eff', '#ff8ad1', '#e8e27a', '#e07bff', '#c2c7d0'];
+const CO_COLORS = ['#b79bff', '#9fb4c8', '#d9b88f', '#5ab0ff', '#e8e27a', '#3fd0d4', '#b5d94a', '#8c9eff', '#ff8ad1', '#ff9c7a', '#e07bff', '#c2c7d0'];
 
 function companyOf(s) {
   const st = (s && s.settings) || {};
@@ -114,6 +114,25 @@ async function setCompany(s) {
   return true;
 }
 
+const CARET = '<svg class="caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+let coView = { companies: [], base: [], noCompany: 0 };
+
+// The list behind the Companies tab: every company, with how many scripts it has in the view you are in.
+async function companyMenu() {
+  const { companies, base, noCompany } = coView;
+  const unit = ui.folder === 'review' ? ' to review' : '';
+  companies.forEach((n) => { icons[`co:${n}`] = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="${companyColor(n)}"/></svg>`; });
+  const c = await menuSheet({ title: 'Companies', items: [
+    { label: 'All companies', icon: 'company', value: 'all', detail: `${base.length}${unit}`, active: ui.company === 'all' },
+    { sep: true },
+    ...companies.map((n) => ({ label: n, icon: `co:${n}`, value: `c:${n}`, detail: `${base.filter((s) => companyOf(s) === n).length}${unit}`, active: ui.company === `c:${n}` })),
+    ...(noCompany ? [{ sep: true }, { label: 'No company', value: 'none', detail: `${noCompany}${unit}`, active: ui.company === 'none' }] : []),
+  ] });
+  if (!c) return;
+  ui.company = c;
+  renderLibrary();
+}
+
 function renderLibrary() {
   if (ui.view !== 'library') return;
   const live = store.list().filter((s) => !(s.settings && s.settings.purged));
@@ -126,34 +145,32 @@ function renderLibrary() {
   const toReview = live.filter((s) => team.status(s) === 'pending');
   if (ui.folder === 'review' && !toReview.length) ui.folder = 'all';
 
+  let rows = ui.folder === 'trash' ? trash : ui.folder === 'review' ? toReview : ui.folder === 'pinned' ? pinned : ui.folder.startsWith('f:') ? live.filter((s) => s.folder === ui.folder.slice(2)) : live;
+
+  // Companies tab: sits in the top row after the folders and opens the list of companies.
+  // It narrows whatever the row is showing, so "To review" plus a company works.
+  const companies = companyList(live);
+  if (ui.company.startsWith('c:') && !companies.includes(ui.company.slice(2))) ui.company = 'all';
+  const noCompany = rows.filter((s) => !companyOf(s)).length;
+  if (ui.folder !== 'trash' && (!companies.length || (ui.company === 'none' && !noCompany))) ui.company = 'all';
+  coView = { companies, base: rows, noCompany };
+  let coTab = '';
+  if (companies.length && ui.folder !== 'trash') {
+    const picked = ui.company.startsWith('c:') ? ui.company.slice(2) : ui.company === 'none' ? 'No company' : '';
+    if (ui.company === 'none') rows = rows.filter((s) => !companyOf(s));
+    else if (picked) rows = rows.filter((s) => companyOf(s) === picked);
+    coTab = `<button type="button" class="chip co-tab${picked ? ' on' : ''}" data-a="companies" aria-haspopup="dialog" aria-label="${picked ? `Company: ${esc(picked)}. Change company` : 'Choose a company'}">${picked && ui.company !== 'none' ? `<i class="dot" style="background:${companyColor(picked)}"></i>` : icons.company}<span>${esc(picked || 'Companies')}</span> <span style="opacity:.6">${picked ? rows.length : companies.length}</span>${CARET}</button>`;
+  }
+
   const chip = (key, label, count) => `<button type="button" class="chip${ui.folder === key ? ' on' : ''}" data-folder="${esc(key)}" role="tab" aria-selected="${ui.folder === key}">${esc(label)}${count != null ? ` <span style="opacity:.6">${count}</span>` : ''}</button>`;
   $('#folders').innerHTML = [
     chip('all', 'All', live.length),
     toReview.length ? chip('review', 'To review', toReview.length) : '',
     pinned.length ? chip('pinned', 'Pinned', pinned.length) : '',
     ...folders.map((f) => chip(`f:${f}`, f, live.filter((s) => s.folder === f).length)),
+    coTab,
     trash.length ? chip('trash', 'Trash', trash.length) : '',
   ].join('');
-
-  let rows = ui.folder === 'trash' ? trash : ui.folder === 'review' ? toReview : ui.folder === 'pinned' ? pinned : ui.folder.startsWith('f:') ? live.filter((s) => s.folder === ui.folder.slice(2)) : live;
-
-  // Second row: one chip per company. It narrows whatever the first row is showing, so "To review" plus a company works.
-  const companies = companyList(live);
-  if (ui.company.startsWith('c:') && !companies.includes(ui.company.slice(2))) ui.company = 'all';
-  const coRow = $('#companies');
-  if (ui.folder === 'trash' || !companies.length) { coRow.hidden = true; coRow.innerHTML = ''; if (!companies.length) ui.company = 'all'; } else {
-    const none = rows.filter((s) => !companyOf(s)).length;
-    if (ui.company === 'none' && !none) ui.company = 'all';
-    const coChip = (key, label, count, color) => `<button type="button" class="chip${ui.company === key ? ' on' : ''}" data-company="${esc(key)}" role="tab" aria-selected="${ui.company === key}">${color ? `<i class="dot" style="background:${color}"></i>` : ''}${esc(label)} <span style="opacity:.6">${count}</span></button>`;
-    coRow.hidden = false;
-    coRow.innerHTML = [
-      coChip('all', 'All companies', rows.length),
-      ...companies.map((n) => { const count = rows.filter((s) => companyOf(s) === n).length; return count || ui.company === `c:${n}` ? coChip(`c:${n}`, n, count, companyColor(n)) : ''; }),
-      none ? coChip('none', 'No company', none) : '',
-    ].join('');
-    if (ui.company === 'none') rows = rows.filter((s) => !companyOf(s));
-    else if (ui.company.startsWith('c:')) rows = rows.filter((s) => companyOf(s) === ui.company.slice(2));
-  }
 
   const q = ui.query.trim().toLowerCase();
   if (q) rows = rows.filter((s) => (s.title + '\n' + s.body + '\n' + companyOf(s)).toLowerCase().includes(q));
@@ -1109,8 +1126,10 @@ async function boot() {
 
   // library
   $('#search').addEventListener('input', (ev) => { ui.query = ev.target.value; renderLibrary(); });
-  $('#folders').addEventListener('click', (ev) => { const b = ev.target.closest('[data-folder]'); if (b) { ui.folder = b.dataset.folder; renderLibrary(); } });
-  $('#companies').addEventListener('click', (ev) => { const b = ev.target.closest('[data-company]'); if (b) { ui.company = b.dataset.company; renderLibrary(); } });
+  $('#folders').addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-a=companies]')) { companyMenu(); return; }
+    const b = ev.target.closest('[data-folder]'); if (b) { ui.folder = b.dataset.folder; renderLibrary(); }
+  });
   $('#script-list').addEventListener('click', (ev) => {
     const btn = ev.target.closest('[data-a]');
     if (!btn) return;
