@@ -9,7 +9,7 @@ import { importFile } from './importer.js';
 import { parseScript, stripMarkup, countWords, fmtDuration, esc, HL } from './markup.js';
 import { $, $$, icons, sheet, toast, confirmSheet, promptSheet, menuSheet, debounce, timeAgo, downloadBlob, shareOrDownload } from './ui.js';
 
-const ui = { view: 'library', folder: 'all', query: '', editingId: null, hlSticky: false, previewOn: false, pendingSave: false, target: null };
+const ui = { view: 'library', folder: 'all', company: 'all', query: '', editingId: null, hlSticky: false, previewOn: false, pendingSave: false, target: null };
 const HL_COLORS = { y: '#ffe45c', g: '#6ef0a5', b: '#7cc4ff', p: '#ff9fd0', o: '#ffb066', r: '#ff7a72' };
 
 const displayTitle = (s) => (s.title || '').trim() || stripMarkup(s.body).trim().split('\n')[0].slice(0, 60) || 'Untitled';
@@ -65,6 +65,55 @@ function renderSyncChip() {
   chip.innerHTML = `${icons[ico]}<span>${label}</span>${dot ? `<i class="dot ${dot}"></i>` : ''}`;
 }
 
+// ---------- companies: which business a script is for ----------
+// A team script carries the company from the team system. Any script can be given one by hand, which wins.
+icons.company = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16M15 10h3a2 2 0 0 1 2 2v9M2.5 21h19M8 7.5h3M8 11.5h3M8 15.5h3"/></svg>`;
+const CO_COLORS = ['#b79bff', '#9fb4c8', '#d9b88f', '#5ab0ff', '#ff9c7a', '#3fd0d4', '#b5d94a', '#8c9eff', '#ff8ad1', '#e8e27a', '#e07bff', '#c2c7d0'];
+
+function companyOf(s) {
+  const st = (s && s.settings) || {};
+  if (typeof st.company === 'string') return st.company.trim();
+  return ((st.team && st.team.org) || '').trim();
+}
+
+function companyColor(name) {
+  let h = 22;
+  for (const ch of name.trim().toLowerCase()) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  h ^= h >>> 15;
+  return CO_COLORS[(h >>> 0) % CO_COLORS.length];
+}
+
+function companyBadge(s) {
+  const c = companyOf(s);
+  return c ? `<span class="badge co" style="--co:${companyColor(c)}">${esc(c)}</span>` : '';
+}
+
+function companyList(list) {
+  return Array.from(new Set(list.map(companyOf).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+}
+
+async function setCompany(s) {
+  const current = companyOf(s);
+  const teamOrg = ((s.settings && s.settings.team && s.settings.team.org) || '').trim();
+  const known = Array.from(new Set([...companyList(store.list()), teamOrg].filter(Boolean))).sort((a, b) => a.localeCompare(b)); // the team's own company is always offered
+  const c = await menuSheet({ title: 'Company', items: [
+    { label: 'No company', value: '__none', active: !current },
+    ...known.map((n) => ({ label: n, icon: 'company', value: `c:${n}`, active: current === n, detail: n === teamOrg ? `From ${team.name}` : '' })),
+    { sep: true },
+    { label: 'New company', icon: 'plus', value: '__new' },
+  ] });
+  if (!c) return false;
+  let name = '';
+  if (c === '__new') { name = await promptSheet({ title: 'New company', placeholder: 'Company name', ok: 'Save' }); if (!name) return false; name = name.slice(0, 60).trim(); }
+  else if (c !== '__none') name = c.slice(2);
+  const settings = { ...(s.settings || {}) };
+  if (name === teamOrg) delete settings.company; // back to what the team system says
+  else settings.company = name;
+  s.settings = settings;
+  await store.save(s);
+  return true;
+}
+
 function renderLibrary() {
   if (ui.view !== 'library') return;
   const live = store.list().filter((s) => !(s.settings && s.settings.purged));
@@ -87,8 +136,27 @@ function renderLibrary() {
   ].join('');
 
   let rows = ui.folder === 'trash' ? trash : ui.folder === 'review' ? toReview : ui.folder === 'pinned' ? pinned : ui.folder.startsWith('f:') ? live.filter((s) => s.folder === ui.folder.slice(2)) : live;
+
+  // Second row: one chip per company. It narrows whatever the first row is showing, so "To review" plus a company works.
+  const companies = companyList(live);
+  if (ui.company.startsWith('c:') && !companies.includes(ui.company.slice(2))) ui.company = 'all';
+  const coRow = $('#companies');
+  if (ui.folder === 'trash' || !companies.length) { coRow.hidden = true; coRow.innerHTML = ''; if (!companies.length) ui.company = 'all'; } else {
+    const none = rows.filter((s) => !companyOf(s)).length;
+    if (ui.company === 'none' && !none) ui.company = 'all';
+    const coChip = (key, label, count, color) => `<button type="button" class="chip${ui.company === key ? ' on' : ''}" data-company="${esc(key)}" role="tab" aria-selected="${ui.company === key}">${color ? `<i class="dot" style="background:${color}"></i>` : ''}${esc(label)} <span style="opacity:.6">${count}</span></button>`;
+    coRow.hidden = false;
+    coRow.innerHTML = [
+      coChip('all', 'All companies', rows.length),
+      ...companies.map((n) => { const count = rows.filter((s) => companyOf(s) === n).length; return count || ui.company === `c:${n}` ? coChip(`c:${n}`, n, count, companyColor(n)) : ''; }),
+      none ? coChip('none', 'No company', none) : '',
+    ].join('');
+    if (ui.company === 'none') rows = rows.filter((s) => !companyOf(s));
+    else if (ui.company.startsWith('c:')) rows = rows.filter((s) => companyOf(s) === ui.company.slice(2));
+  }
+
   const q = ui.query.trim().toLowerCase();
-  if (q) rows = rows.filter((s) => (s.title + '\n' + s.body).toLowerCase().includes(q));
+  if (q) rows = rows.filter((s) => (s.title + '\n' + s.body + '\n' + companyOf(s)).toLowerCase().includes(q));
   rows = rows.slice().sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (a.updated_at < b.updated_at ? 1 : -1));
 
   const list = $('#script-list');
@@ -100,12 +168,12 @@ function renderLibrary() {
   }
   list.innerHTML = rows.map((s) => {
     const words = countWords(s.body);
-    const meta = [`${words.toLocaleString()} words`, fmtDuration(readSecs(words)), timeAgo(s.updated_at), s.folder].filter(Boolean).join(' · ');
+    const meta = [`${words.toLocaleString()} words`, fmtDuration(readSecs(words)), timeAgo(s.updated_at), s.folder].filter(Boolean).map((part) => part.replace(/ /g, '\u00a0')).join(' · '); // wrap between facts, never inside one
     return `<article class="item" data-id="${s.id}">
       <button type="button" class="item-main" data-a="open">
         <h3>${s.pinned ? icons.pin : ''}<span>${esc(displayTitle(s))}</span></h3>
         <p>${esc(snippet(s)) || 'Empty script'}</p>
-        <div class="meta">${reviewBadge(s)}${esc(meta)}</div>
+        <div class="meta">${companyBadge(s)}${reviewBadge(s)}${esc(meta)}</div>
       </button>
       ${s.deleted ? '' : `<button type="button" class="icon-btn item-play" data-a="play" aria-label="Prompt ${esc(displayTitle(s))}">${icons.play}</button>`}
       <button type="button" class="icon-btn" data-a="more" aria-label="More actions">${icons.more}</button>
@@ -142,6 +210,7 @@ async function itemMenu(id) {
     { label: 'Prompt', icon: 'play', value: 'play' },
     { label: 'Edit', icon: 'doc', value: 'edit' },
     { label: s.pinned ? 'Unpin' : 'Pin to top', icon: 'pin', value: 'pin' },
+    { label: 'Company', icon: 'company', value: 'company', detail: companyOf(s) },
     { label: 'Move to folder', icon: 'folder', value: 'folder', detail: s.folder || '' },
     { label: 'Duplicate', icon: 'copy', value: 'dup' },
     ...(CONFIG.preview ? [] : [{ label: 'Share as text', icon: 'share', value: 'share' }]),
@@ -154,6 +223,7 @@ async function itemMenu(id) {
   else if (c === 'edit') openEditor(id);
   else if (c === 'pin') { s.pinned = !s.pinned; await store.save(s); }
   else if (c === 'folder') await moveToFolder(s);
+  else if (c === 'company') await setCompany(s);
   else if (c === 'dup') { const copy = store.create({ title: `${displayTitle(s)} copy`, body: s.body, folder: s.folder, settings: { ...(s.settings || {}) } }); await store.save(copy); toast('Duplicated.'); }
   else if (c === 'share') await shareScript(s);
   else if (c === 'delete') await deleteScript(s);
@@ -187,6 +257,11 @@ async function shareScript(s) {
   if (r === 'downloaded') toast('Saved to your downloads.');
 }
 
+// A script started while one company is selected belongs to that company.
+function newScriptSettings() {
+  return ui.company.startsWith('c:') ? { company: ui.company.slice(2) } : {};
+}
+
 async function newScriptMenu() {
   const c = await menuSheet({ title: 'New script', items: [
     { label: 'Blank script', icon: 'doc', value: 'blank' },
@@ -194,11 +269,12 @@ async function newScriptMenu() {
     { label: 'Import a file', icon: 'upload', value: 'import', detail: CONFIG.preview ? 'Text, PowerPoint or RTF in this preview' : 'Word, PowerPoint, PDF, text, RTF' },
   ] });
   const folder = ui.folder.startsWith('f:') ? ui.folder.slice(2) : '';
-  if (c === 'blank') { const s = store.create({ folder }); await store.save(s, { silent: true }); openEditor(s.id, { fresh: true }); }
+  const settings = newScriptSettings();
+  if (c === 'blank') { const s = store.create({ folder, settings }); await store.save(s, { silent: true }); openEditor(s.id, { fresh: true }); }
   else if (c === 'paste') {
     let text = '';
     try { text = await navigator.clipboard.readText(); } catch (e) { /* permission denied or unsupported */ }
-    const s = store.create({ folder, body: (text || '').replace(/\r\n?/g, '\n').trim() });
+    const s = store.create({ folder, settings, body: (text || '').replace(/\r\n?/g, '\n').trim() });
     await store.save(s, { silent: true });
     openEditor(s.id, { fresh: true });
     if (!text) toast('Tap in the text area, then hold and choose Paste.', { ms: 4500 });
@@ -223,7 +299,7 @@ async function handleFiles(files) {
         }
       } else {
         const folder = ui.folder.startsWith('f:') ? ui.folder.slice(2) : '';
-        const s = store.create({ title: res.title, body: res.body, folder });
+        const s = store.create({ title: res.title, body: res.body, folder, settings: newScriptSettings() });
         await store.save(s, { silent: true });
         last = s;
       }
@@ -402,6 +478,7 @@ async function editorMenu() {
   const c = await menuSheet({ title: 'Script', items: [
     { label: 'Version history', icon: 'history', value: 'history' },
     { label: s.pinned ? 'Unpin' : 'Pin to top', icon: 'pin', value: 'pin' },
+    { label: 'Company', icon: 'company', value: 'company', detail: companyOf(s) },
     { label: 'Move to folder', icon: 'folder', value: 'folder', detail: s.folder || '' },
     { label: 'Duplicate', icon: 'copy', value: 'dup' },
     ...(CONFIG.preview ? [] : [{ label: 'Share as text', icon: 'share', value: 'share' }]),
@@ -415,7 +492,8 @@ async function editorMenu() {
   if (c === 'history') showHistory(s);
   else if (c === 'pin') { s.pinned = !s.pinned; await store.save(s, { silent: true }); toast(s.pinned ? 'Pinned.' : 'Unpinned.'); }
   else if (c === 'folder') { await moveToFolder(s); }
-  else if (c === 'dup') { const copy = store.create({ title: `${displayTitle(s)} copy`, body: s.body, folder: s.folder }); await store.save(copy, { silent: true }); openEditor(copy.id); toast('You are now editing the copy.'); }
+  else if (c === 'company') { if (await setCompany(s)) { renderReviewBar(); toast(companyOf(s) ? `Company: ${companyOf(s)}.` : 'No company.'); } }
+  else if (c === 'dup') { const copy = store.create({ title: `${displayTitle(s)} copy`, body: s.body, folder: s.folder, settings: companyOf(s) ? { company: companyOf(s) } : {} }); await store.save(copy, { silent: true }); openEditor(copy.id); toast('You are now editing the copy.'); }
   else if (c === 'share') await shareScript(s);
   else if (c === 'help') sheet({ title: 'Formatting', html: markupHelp() });
   else if (c === 'delete') { ui.editingId = null; setView('library'); await deleteScript(s); }
@@ -522,7 +600,7 @@ async function decideScript(id, decision) {
 function showReference(s) {
   const t = team.meta(s);
   if (!t) return;
-  const facts = [t.agent && `Written by ${t.agent}`, t.org, t.format && t.format.replace(/_/g, ' '), t.channel, t.stage && `Stage in ${t.source}: ${t.stage}`].filter(Boolean);
+  const facts = [t.agent && `Written by ${t.agent}`, companyOf(s), t.format && t.format.replace(/_/g, ' '), t.channel, t.stage && `Stage in ${t.source}: ${t.stage}`].filter(Boolean);
   sheet({ title: 'Production notes', wide: true, html: `
     <p class="muted">${esc(facts.join(' · '))}</p>
     ${t.note && t.status === 'rejected' ? `<p><strong>Your note to the team:</strong> ${esc(t.note)}</p>` : ''}
@@ -536,7 +614,7 @@ function renderReviewBar() {
   if (!t || ui.view !== 'editor') { bar.hidden = true; bar.innerHTML = ''; return; }
   bar.hidden = false;
   bar.innerHTML = `
-    <div class="review-head"><span class="muted small">${esc(t.source)}${t.agent ? ` · ${esc(t.agent)}` : ''}</span>${reviewBadge(s)}
+    <div class="review-head"><span class="muted small">${esc(t.source)}${t.agent ? ` · ${esc(t.agent)}` : ''}</span>${companyBadge(s)}${reviewBadge(s)}
       <button type="button" class="chip" data-a="reference">Notes</button></div>
     ${t.updateAvailable ? '<button type="button" class="btn block" data-a="take-team">Load the team\'s newer version (replaces your edits)</button>' : ''}
     <div class="row gap">${reviewButtons(s)}</div>`;
@@ -553,7 +631,7 @@ function teamCard() {
   if (!team.connected) return `
     <div class="card"><h2>Team scripts</h2>
       <p>Connect to the system your team writes in, such as Drake EOS. Their scripts load here ready for the teleprompter, and you approve each one or send it back with a note.</p>
-      <button type="button" class="btn primary block" data-a="team-connect">Connect with a code</button>
+      <button type="button" class="btn primary block" data-a="team-connect">Connect team scripts</button>
     </div>`;
   const c = team.conn;
   const pending = team.pending().length;
@@ -785,7 +863,7 @@ function accountCards() {
   return signInCard + (CONFIG.pairing ? `
     <div class="card"><h2>Sync without an account</h2>
       <p>Link your own devices with a one-time pairing code instead. Your scripts already save on this device either way.</p>
-      <div class="row gap"><button type="button" class="btn grow" data-a="sync-on">Start pairing</button><button type="button" class="btn grow" data-a="sync-join">I have a code</button></div>
+      <div class="row gap"><button type="button" class="btn grow" data-a="sync-on">Start pairing</button><button type="button" class="btn grow" data-a="sync-join">I have a device code</button></div>
     </div>` : '');
 }
 
@@ -930,14 +1008,21 @@ async function settingsAction(a) {
       if (sync.status === 'error' || sync.status === 'offline') toast(sync.status === 'offline' ? 'Sync is on. It will upload when you are online.' : `Sync is on, but the cloud did not answer: ${sync.error || 'unknown error'}`, { ms: 6000 });
       else toast('Sync is on. Tap Add another device to connect your iPad or iPhone.', { ms: 5000 });
     } else if (a === 'sync-join') {
-      const code = await promptSheet({ title: 'Join with a code', placeholder: 'XXXX-XXXX', ok: 'Join', code: true, hint: 'On the device that already has your scripts: Settings → Add another device.' });
+      const code = await promptSheet({ title: 'Link this device', placeholder: 'XXXX-XXXX', ok: 'Link', code: true, hint: 'For linking your own devices. On the device that already has your scripts: Settings → Add another device. A team code (tpc1…) goes under Team scripts instead.' });
       if (!code) return;
+      if (/^tpc1\./i.test(code)) { // a team connection code pasted in the device-linking box: send it where it belongs
+        const r = await team.connect(code);
+        toast(`That was a team code, so it was used to connect ${team.name}. ${r.total} script${r.total === 1 ? '' : 's'} loaded, ${r.pending} to review.`, { ms: 6000 });
+        ui.folder = r.pending ? 'review' : 'all';
+        renderSettings(); setView('library');
+        return;
+      }
       await sync.join(code);
       toast('Joined. Your scripts are syncing now.');
     } else if (a === 'sync-code') {
       const code = await sync.pairCode();
       sheet({ title: 'Add another device', html: `<div class="bigcode">${esc(code)}</div>
-        <ol class="steps"><li>Open Telepathic on the other device.</li><li>Go to <strong>Settings → I have a code from another device</strong>.</li><li>Type this code. It works once and expires in 10 minutes.</li></ol>
+        <ol class="steps"><li>Open Telepathic on the other device.</li><li>Go to <strong>Settings → I have a device code</strong>.</li><li>Type this code. It works once and expires in 10 minutes.</li></ol>
         <p class="muted small">Anyone with a valid code can read this library, so only share it with your own devices.</p>` });
     } else if (a === 'sync-now') {
       await sync.now();
@@ -1025,6 +1110,7 @@ async function boot() {
   // library
   $('#search').addEventListener('input', (ev) => { ui.query = ev.target.value; renderLibrary(); });
   $('#folders').addEventListener('click', (ev) => { const b = ev.target.closest('[data-folder]'); if (b) { ui.folder = b.dataset.folder; renderLibrary(); } });
+  $('#companies').addEventListener('click', (ev) => { const b = ev.target.closest('[data-company]'); if (b) { ui.company = b.dataset.company; renderLibrary(); } });
   $('#script-list').addEventListener('click', (ev) => {
     const btn = ev.target.closest('[data-a]');
     if (!btn) return;

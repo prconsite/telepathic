@@ -316,6 +316,11 @@ body.prompting #toast { bottom: auto; top: calc(var(--sat) + 76px); }
 .badge.approved { background: rgba(61, 220, 151, .16); color: var(--ok); }
 .badge.rejected { background: rgba(255, 90, 82, .16); color: var(--danger); }
 .badge.wait { background: var(--surface-2); color: var(--muted); }
+.badge.co { background: var(--surface-2); background: color-mix(in srgb, var(--co, #9fb4c8) 20%, transparent); color: var(--co, var(--text)); max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: -3px; }
+.chips.co-row { padding-top: 0; margin-top: -4px; }
+.chips.co-row[hidden] { display: none; }
+.chips.co-row .chip { height: 30px; font-size: 12.5px; }
+.chips.co-row .chip.on .dot { box-shadow: 0 0 0 1.5px var(--accent-ink); }
 .item { flex-wrap: wrap; }
 .item-main { flex-basis: 0; }
 .item-review { flex-basis: 100%; display: flex; gap: 8px; padding: 2px 10px 8px 14px; }
